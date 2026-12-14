@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Chess Move Helper</title>
+<style>
+  :root {
+    --bg: #161512; --panel: #262421; --text: #e8e6e3; --muted: #9a968f;
+    --light: #f0d9b5; --dark: #b58863; --accent: #6fbf4a; --warn: #e0a030;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 20px; font-size: 20px; font-weight: 600; }
+  main { display: flex; flex-wrap: wrap; gap: 20px; padding: 0 20px 20px; align-items: flex-start; }
+  #boardWrap { position: relative; width: min(92vw, 560px); aspect-ratio: 1; flex-shrink: 0; }
+  #board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
+    width: 100%; height: 100%; border-radius: 4px; overflow: hidden; user-select: none; touch-action: none; }
+  .sq { position: relative; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .sq.l { background: var(--light); } .sq.d { background: var(--dark); }
+  .sq.last.l { background: #cdd26a; } .sq.last.d { background: #aaa23a; }
+  .sq.sel { box-shadow: inset 0 0 0 4px rgba(20, 85, 30, .8); }
+  .sq.check { background: radial-gradient(circle, #ff3b3b 0%, rgba(255,0,0,.4) 50%, transparent 75%) !important; }
+  .sq .dot { width: 30%; height: 30%; border-radius: 50%; background: rgba(20, 85, 30, .45); pointer-events: none; }
+  .sq .ring { position: absolute; inset: 4%; border-radius: 50%; border: 5px solid rgba(20, 85, 30, .45); pointer-events: none; }
+  .sq img { width: 92%; height: 92%; pointer-events: none; }
+  .coord { position: absolute; font-size: 11px; font-weight: 700; pointer-events: none; }
+  .coord.f { right: 3px; bottom: 1px; } .coord.r { left: 3px; top: 1px; }
+  .sq.l .coord { color: var(--dark); } .sq.d .coord { color: var(--light); }
+  #arrows { position: absolute; inset: 0; pointer-events: none; }
+  #promo { position: absolute; inset: 0; background: rgba(0,0,0,.6); display: none;
+    align-items: center; justify-content: center; gap: 8px; }
+  #promo button { width: 70px; height: 70px; background: var(--light); border: none; border-radius: 6px; cursor: pointer; }
+  #promo img { width: 100%; height: 100%; }
+  #side { flex: 1; min-width: 280px; max-width: 460px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--panel); border-radius: 8px; padding: 14px; }
+  .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 8px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button.btn { background: #3a3734; color: var(--text); border: 1px solid #4a4743; border-radius: 6px;
+    padding: 8px 12px; font-size: 14px; cursor: pointer; }
+  button.btn:hover { background: #4a4743; }
+  button.btn.on { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+  #best { font-size: 30px; font-weight: 700; color: var(--accent); min-height: 40px; }
+  #bestNote { color: var(--muted); font-size: 14px; min-height: 18px; }
+  #evalBar { height: 10px; background: #333; border-radius: 5px; overflow: hidden; margin-top: 10px; }
+  #evalFill { height: 100%; width: 50%; background: #eee; transition: width .3s; }
+  #evalText { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  #lines div { font-family: ui-monospace, Menlo, monospace; font-size: 13px; padding: 3px 0; color: #ccc;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #lines b { display: inline-block; min-width: 52px; color: var(--text); }
+  #moves { font-family: ui-monospace, Menlo, monospace; font-size: 14px; max-height: 180px; overflow-y: auto; line-height: 1.7; }
+  #moves .n { color: var(--muted); }
+  #status { font-weight: 600; }
+  select { background: #3a3734; color: var(--text); border: 1px solid #4a4743; border-radius: 6px; padding: 7px; }
+  .waiting { color: var(--warn) !important; font-size: 20px !important; }
+</style>
+</head>
+<body>
+<header>♞ Chess Move Helper</header>
+<main>
+  <div id="boardWrap">
+    <div id="board"></div>
+    <svg id="arrows" viewBox="0 0 8 8"></svg>
+    <div id="promo"></div>
+  </div>
+
+  <div id="side">
+    <div class="card">
+      <div class="label">I am playing</div>
+      <div class="row">
+        <button class="btn on" id="meWhite">♔ White</button>
+        <button class="btn" id="meBlack">♚ Black</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Best move for you</div>
+      <div id="best">—</div>
+      <div id="bestNote"></div>
+      <div id="evalBar"><div id="evalFill"></div></div>
+      <div id="evalText"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="playBest">Play best move</button>
+        <label style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px">
+          Strength
+          <select id="depth">
+            <option value="12">Fast</option>
+            <option value="16" selected>Strong</option>
+            <option value="20">Very strong (slower)</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Top engine lines</div>
+      <div id="lines"></div>
+    </div>
+
+    <div class="card">
+      <div class="label">Game — <span id="status">White to move</span></div>
+      <div id="moves"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="undo">↶ Undo</button>
+        <button class="btn" id="flip">⇅ Flip board</button>
+        <button class="btn" id="reset">New game</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script type="module">
+import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
+
+const PIECE_URL = (c, p) =>
+  `https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/piece/cburnett/${c}${p.toUpperCase()}.svg`;
+const FILES = "abcdefgh";
+
+const game = new Chess();
+let myColor = "w";
+let orientation = "w";
+let selected = null;
+let lastMove = null;
+let pendingPromo = null;
+let analysis = { lines: [], fen: null };
+
+const $ = id => document.getElementById(id);
+const boardEl = $("board");
+
+/* ---------------- Engine (Stockfish in a Web Worker) ---------------- */
+const SF_URL = "https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js";
+const engine = new Worker(URL.createObjectURL(
+  new Blob([`importScripts("${SF_URL}");`], { type: "application/javascript" })));
+let engineReady = false, searching = false, queued = null, currentFen = null;
+
+engine.onmessage = e => {
+  const line = typeof e.data === "string" ? e.data : "";
+  if (line === "uciok") { engine.postMessage("setoption name MultiPV value 3"); engine.postMessage("isready"); }
+  else if (line === "readyok") {
+    if (!engineReady) { engineReady = true; analyze(); }
+  }
+  else if (line.startsWith("info") && line.includes(" pv ") && currentFen) parseInfo(line);
+  else if (line.startsWith("bestmove")) {
+    searching = false;
+    if (queued) { const f = queued; queued = null; startSearch(f); }
+    else renderAnalysis(true);
+  }
+};
+engine.postMessage("uci");
+
+function analyze() {
+  analysis = { lines: [], fen: game.fen() };
+  renderAnalysis(false);
+  if (!engineReady || game.isGameOver()) return;
+  if (searching) { queued = game.fen(); engine.postMessage("stop"); }
+  else startSearch(game.fen());
+}
+function startSearch(fen) {
+  currentFen = fen; searching = true;
+  analysis = { lines: [], fen };
+  engine.postMessage("position fen " + fen);
+  engine.postMessage("go depth " + $("depth").value);
+}
+function parseInfo(line) {
+  if (currentFen !== game.fen() || queued) return;
+  const t = line.split(" ");
+  const get = k => t[t.indexOf(k) + 1];
+  const mpv = t.includes("multipv") ? +get("multipv") : 1;
+  const depth = +get("depth");
+  const si = t.indexOf("score");
+  const kind = t[si + 1], val = +t[si + 2];
+  const pv = t.slice(t.indexOf("pv") + 1);
+  analysis.lines[mpv - 1] = { depth, kind, val, pv };
+  renderAnalysis(false);
+}
+
+/* Score from White's perspective */
+function whiteScore(l) {
+  const sideW = analysis.fen.split(" ")[1] === "w";
+  return sideW ? l.val : -l.val;
+}
+function scoreText(l) {
+  const s = whiteScore(l);
+  if (l.kind === "mate") return (s > 0 ? "#" : "#-") + Math.abs(s);
+  return (s >= 0 ? "+" : "") + (s / 100).toFixed(2);
+}
+function pvToSan(fen, pv, max = 8) {
+  const c = new Chess(fen); const out = [];
+  for (const uci of pv.slice(0, max)) {
+    try {
+      const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || "q" });
+      out.push(m.san);
+    } catch { break; }
+  }
+  return out;
+}
+
+function renderAnalysis(done) {
+  const bestEl = $("best"), note = $("bestNote");
+  drawArrow(null);
+  bestEl.classList.remove("waiting");
+
+  if (game.isGameOver()) {
+    bestEl.textContent = "Game over"; note.textContent = statusText();
+    $("lines").innerHTML = ""; return;
+  }
+  if (!engineReady) { bestEl.textContent = "…"; note.textContent = "Loading engine…"; return; }
+
+  const top = analysis.lines[0];
+  const myTurn = game.turn() === myColor;
+
+  // eval bar
+  if (top) {
+    const s = whiteScore(top);
+    let pct = top.kind === "mate" ? (s > 0 ? 100 : 0) : 50 + 50 * (2 / (1 + Math.exp(-0.004 * s)) - 1);
+    if (top.kind === "mate" && s === 0) pct = game.turn() === "w" ? 0 : 100;
+    $("evalFill").style.width = pct + "%";
+    $("evalText").textContent = `Eval ${scoreText(top)} (White's view) · depth ${top.depth}${done ? "" : " …"}`;
+  }
+
+  // lines
+  $("lines").innerHTML = analysis.lines.filter(Boolean).map(l =>
+    `<div><b>${scoreText(l)}</b> ${pvToSan(analysis.fen, l.pv).join(" ")}</div>`).join("");
+
+  if (myTurn) {
+    if (top) {
+      const san = pvToSan(analysis.fen, top.pv, 1)[0] || top.pv[0];
+      bestEl.textContent = san;
+      note.textContent = done ? "Play this move in your game, then enter it here." : "Thinking deeper…";
+      drawArrow(top.pv[0]);
+    } else { bestEl.textContent = "…"; note.textContent = "Thinking…"; }
+  } else {
+    bestEl.textContent = "Opponent's turn";
+    bestEl.classList.add("waiting");
+    note.textContent = "Enter your opponent's move on the board.";
+  }
+}
+
+/* ---------------- Board ---------------- */
+function squares() {
+  const ranks = orientation === "w" ? [8,7,6,5,4,3,2,1] : [1,2,3,4,5,6,7,8];
+  const files = orientation === "w" ? [...FILES] : [...FILES].reverse();
+  const out = [];
+  for (const r of ranks) for (const f of files) out.push(f + r);
+  return out;
+}
+
+function render() {
+  boardEl.innerHTML = "";
+  const legal = selected ? game.moves({ square: selected, verbose: true }) : [];
+  const targets = new Set(legal.map(m => m.to));
+  const sqs = squares();
+  let kingInCheck = null;
+  if (game.inCheck()) {
+    for (const s of sqs) { const p = game.get(s); if (p && p.type === "k" && p.color === game.turn()) kingInCheck = s; }
+  }
+  sqs.forEach((s, i) => {
+    const fi = FILES.indexOf(s[0]), r = +s[1];
+    const el = document.createElement("div");
+    el.className = "sq " + ((fi + r) % 2 === 1 ? "l" : "d");
+    if (lastMove && (s === lastMove.from || s === lastMove.to)) el.classList.add("last");
+    if (s === selected) el.classList.add("sel");
+    if (s === kingInCheck) el.classList.add("check");
+    el.dataset.sq = s;
+    const p = game.get(s);
+    if (p) { const img = document.createElement("img"); img.src = PIECE_URL(p.color, p.type); el.appendChild(img); }
+    if (targets.has(s)) {
+      const mark = document.createElement("div"); mark.className = p ? "ring" : "dot"; el.appendChild(mark);
+    }
+    if (i % 8 === 0) { const c = document.createElement("span"); c.className = "coord r"; c.textContent = r; el.appendChild(c); }
+    if (i >= 56) { const c = document.createElement("span"); c.className = "coord f"; c.textContent = s[0]; el.appendChild(c); }
+    boardEl.appendChild(el);
+  });
+  renderMoves();
+  $("status").textContent = statusText();
+}
+
+function statusText() {
+  if (game.isCheckmate()) return "Checkmate — " + (game.turn() === "w" ? "Black" : "White") + " wins";
+  if (game.isDraw()) return "Draw";
+  return (game.turn() === "w" ? "White" : "Black") + " to move" + (game.inCheck() ? " (check)" : "");
+}
+
+function renderMoves() {
+  const h = game.history(); let html = "";
+  for (let i = 0; i < h.length; i += 2)
+    html += `<span class="n">${i/2+1}.</span> ${h[i]} ${h[i+1] || ""}&nbsp; `;
+  $("moves").innerHTML = html || '<span class="n">No moves yet — enter moves from your game.</span>';
+  $("moves").scrollTop = 1e6;
+}
+
+function sqCenter(s) {
+  let x = FILES.indexOf(s[0]), y = 8 - +s[1];
+  if (orientation === "b") { x = 7 - x; y = 7 - y; }
+  return [x + .5, y + .5];
+}
+function drawArrow(uci) {
+  const svg = $("arrows");
+  if (!uci) { svg.innerHTML = ""; return; }
+  const [x1, y1] = sqCenter(uci.slice(0, 2)), [x2, y2] = sqCenter(uci.slice(2, 4));
+  const ang = Math.atan2(y2 - y1, x2 - x1), len = Math.hypot(x2 - x1, y2 - y1) - .3;
+  svg.innerHTML = `
+    <g transform="translate(${x1} ${y1}) rotate(${ang * 180 / Math.PI})" opacity=".8" fill="#15781B">
+      <rect x="0" y="-.09" width="${len}" height=".18" />
+      <polygon points="${len},-.27 ${len + .3},0 ${len},.27" />
+    </g>`;
+}
+
+function tryMove(from, to) {
+  const moves = game.moves({ square: from, verbose: true }).filter(m => m.to === to);
+  if (!moves.length) return false;
+  if (moves.some(m => m.promotion)) { showPromo(from, to); return true; }
+  doMove({ from, to });
+  return true;
+}
+function doMove(m) {
+  const res = game.move(m);
+  lastMove = { from: res.from, to: res.to };
+  selected = null;
+  render(); analyze();
+}
+function showPromo(from, to) {
+  pendingPromo = { from, to };
+  const c = game.turn(), box = $("promo");
+  box.innerHTML = "";
+  for (const p of ["q", "r", "b", "n"]) {
+    const b = document.createElement("button");
+    b.innerHTML = `<img src="${PIECE_URL(c, p)}">`;
+    b.onclick = () => { box.style.display = "none"; doMove({ ...pendingPromo, promotion: p }); };
+    box.appendChild(b);
+  }
+  box.style.display = "flex";
+}
+
+/* Click-to-move + drag-to-move */
+let dragFrom = null;
+boardEl.addEventListener("pointerdown", e => {
+  const el = e.target.closest(".sq"); if (!el) return;
+  const s = el.dataset.sq, p = game.get(s);
+  if (selected && selected !== s && tryMove(selected, s)) return;
+  if (p && p.color === game.turn()) { selected = s; dragFrom = s; }
+  else selected = null;
+  render();
+});
+boardEl.addEventListener("pointerup", e => {
+  if (!dragFrom) return;
+  const t = document.elementFromPoint(e.clientX, e.clientY)?.closest(".sq");
+  const from = dragFrom; dragFrom = null;
+  if (t && t.dataset.sq !== from) tryMove(from, t.dataset.sq);
+});
+
+/* ---------------- Controls ---------------- */
+function setColor(c) {
+  myColor = c; orientation = c;
+  $("meWhite").classList.toggle("on", c === "w");
+  $("meBlack").classList.toggle("on", c === "b");
+  render(); renderAnalysis(!searching);
+}
+$("meWhite").onclick = () => setColor("w");
+$("meBlack").onclick = () => setColor("b");
+$("flip").onclick = () => { orientation = orientation === "w" ? "b" : "w"; render(); renderAnalysis(!searching); };
+$("undo").onclick = () => {
+  game.undo(); selected = null;
+  const h = game.history({ verbose: true }); const l = h[h.length - 1];
+  lastMove = l ? { from: l.from, to: l.to } : null;
+  render(); analyze();
+};
+$("reset").onclick = () => { game.reset(); selected = null; lastMove = null; render(); analyze(); };
+$("playBest").onclick = () => {
+  const top = analysis.lines[0];
+  if (!top || game.turn() !== myColor) return;
+  const u = top.pv[0];
+  doMove({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined });
+};
+$("depth").onchange = analyze;
+
+render(); renderAnalysis(false);
+</script>
+</body>
+</html>
