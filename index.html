@@ -53,6 +53,17 @@
   #moves .n { color: var(--muted); }
   #status { font-weight: 600; }
   select { background: #3a3734; color: var(--text); border: 1px solid #4a4743; border-radius: 6px; padding: 7px; }
+  [hidden] { display: none !important; }
+  #palette { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 8px 0; }
+  #palette button { aspect-ratio: 1; background: var(--light); border: 3px solid transparent; border-radius: 6px; padding: 2px; cursor: pointer; }
+  #palette button.on { border-color: var(--accent); background: #fff; }
+  #palette img { width: 100%; height: 100%; display: block; }
+  #setup .hint { color: var(--muted); font-size: 14px; margin: 0 0 10px; line-height: 1.4; }
+  #setup .label { margin-top: 14px; }
+  #setup .label:first-child { margin-top: 0; }
+  #castling label { font-size: 14px; } #castling label.off { opacity: .4; }
+  #setupError { color: #ff8a7a; font-size: 14px; margin-top: 10px; }
+  #importText { width: 100%; min-height: 64px; background: #1b1917; color: var(--text); border: 1px solid #4a4743; border-radius: 6px; padding: 8px; font: 13px ui-monospace, Menlo, monospace; }
   .waiting { color: var(--warn) !important; font-size: 20px !important; }
 </style>
 </head>
@@ -66,6 +77,43 @@
   </div>
 
   <div id="side">
+    <div class="card" id="setup" hidden>
+      <div class="label">Set up your game</div>
+      <p class="hint">Make the board look like your game. Drag pieces to move them, or pick a piece below and tap squares to place it.</p>
+      <div class="row">
+        <button class="btn" data-tool="move">✋ Move</button>
+        <button class="btn" data-tool="erase">✕ Erase</button>
+        <button class="btn" id="setupStart">Starting position</button>
+        <button class="btn" id="setupClear">Clear board</button>
+      </div>
+      <div id="palette"></div>
+      <div class="label">I am playing</div>
+      <div class="row">
+        <button class="btn" data-me="w">♔ White</button>
+        <button class="btn" data-me="b">♚ Black</button>
+      </div>
+      <div class="label">Whose turn is it now?</div>
+      <div class="row">
+        <button class="btn" data-turn="w">White's turn</button>
+        <button class="btn" data-turn="b">Black's turn</button>
+      </div>
+      <div class="label">Castling still allowed? (untick if that king or rook has moved)</div>
+      <div class="row" id="castling">
+        <label><input type="checkbox" data-castle="K"> White short</label>
+        <label><input type="checkbox" data-castle="Q"> White long</label>
+        <label><input type="checkbox" data-castle="k"> Black short</label>
+        <label><input type="checkbox" data-castle="q"> Black long</label>
+      </div>
+      <div id="setupError" role="alert"></div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn on" id="setupDone">Start from here</button>
+        <button class="btn" id="setupCancel">Cancel</button>
+      </div>
+      <div class="label">Or paste the game's moves (PGN) or position (FEN)</div>
+      <textarea id="importText" aria-label="PGN or FEN" placeholder="1. e4 e5 2. Nf3 Nc6 ..."></textarea>
+      <button class="btn" id="importBtn" style="margin-top:8px">Load pasted game</button>
+    </div>
+
     <div class="card">
       <div class="label">I am playing</div>
       <div class="row">
@@ -102,6 +150,7 @@
       <div class="label">Game — <span id="status">White to move</span></div>
       <div id="moves"></div>
       <div class="row" style="margin-top:10px">
+        <button class="btn" id="openSetup">✎ Set up position</button>
         <button class="btn" id="undo">↶ Undo</button>
         <button class="btn" id="flip">⇅ Flip board</button>
         <button class="btn" id="reset">New game</button>
@@ -123,6 +172,8 @@ let orientation = "w";
 let selected = null;
 let lastMove = null;
 let pendingPromo = null;
+let setup = null; // while editing: { pieces, turn, castle, tool }
+const pieceAt = s => setup ? setup.pieces[s] : game.get(s);
 let analysis = { lines: [], fen: null };
 
 const $ = id => document.getElementById(id);
@@ -199,6 +250,7 @@ function pvToSan(fen, pv, max = 8) {
 function renderAnalysis(done) {
   const bestEl = $("best"), note = $("bestNote");
   drawArrow(null);
+  if (setup) return;
   bestEl.classList.remove("waiting");
 
   if (game.isGameOver()) {
@@ -248,22 +300,22 @@ function squares() {
 
 function render() {
   boardEl.innerHTML = "";
-  const legal = selected ? game.moves({ square: selected, verbose: true }) : [];
+  const legal = selected && !setup ? game.moves({ square: selected, verbose: true }) : [];
   const targets = new Set(legal.map(m => m.to));
   const sqs = squares();
   let kingInCheck = null;
-  if (game.inCheck()) {
+  if (!setup && game.inCheck()) {
     for (const s of sqs) { const p = game.get(s); if (p && p.type === "k" && p.color === game.turn()) kingInCheck = s; }
   }
   sqs.forEach((s, i) => {
     const fi = FILES.indexOf(s[0]), r = +s[1];
     const el = document.createElement("div");
     el.className = "sq " + ((fi + r) % 2 === 1 ? "l" : "d");
-    if (lastMove && (s === lastMove.from || s === lastMove.to)) el.classList.add("last");
+    if (!setup && lastMove && (s === lastMove.from || s === lastMove.to)) el.classList.add("last");
     if (s === selected) el.classList.add("sel");
     if (s === kingInCheck) el.classList.add("check");
     el.dataset.sq = s;
-    const p = game.get(s);
+    const p = pieceAt(s);
     if (p) { const img = document.createElement("img"); img.src = PIECE_URL(p.color, p.type); el.appendChild(img); }
     if (targets.has(s)) {
       const mark = document.createElement("div"); mark.className = p ? "ring" : "dot"; el.appendChild(mark);
@@ -284,8 +336,11 @@ function statusText() {
 
 function renderMoves() {
   const h = game.history(); let html = "";
-  for (let i = 0; i < h.length; i += 2)
-    html += `<span class="n">${i/2+1}.</span> ${h[i]} ${h[i+1] || ""}&nbsp; `;
+  const blackFirst = (h.length % 2 === 0) === (game.turn() === "b");
+  if (blackFirst) h.unshift("…");
+  const firstNo = game.moveNumber() - Math.floor(h.length / 2);
+  if (h.length > (blackFirst ? 1 : 0)) for (let i = 0; i < h.length; i += 2)
+    html += `<span class="n">${firstNo + i/2}.</span> ${h[i]} ${h[i+1] || ""}&nbsp; `;
   $("moves").innerHTML = html || '<span class="n">No moves yet — enter moves from your game.</span>';
   $("moves").scrollTop = 1e6;
 }
@@ -337,7 +392,8 @@ function showPromo(from, to) {
 let dragFrom = null;
 boardEl.addEventListener("pointerdown", e => {
   const el = e.target.closest(".sq"); if (!el) return;
-  const s = el.dataset.sq, p = game.get(s);
+  const s = el.dataset.sq, p = pieceAt(s);
+  if (setup) { setupDown(s, p); return; }
   if (selected && selected !== s && tryMove(selected, s)) return;
   if (p && p.color === game.turn()) { selected = s; dragFrom = s; }
   else selected = null;
@@ -347,8 +403,153 @@ boardEl.addEventListener("pointerup", e => {
   if (!dragFrom) return;
   const t = document.elementFromPoint(e.clientX, e.clientY)?.closest(".sq");
   const from = dragFrom; dragFrom = null;
+  if (setup) { if (t && t.dataset.sq !== from) setupMove(from, t.dataset.sq); return; }
   if (t && t.dataset.sq !== from) tryMove(from, t.dataset.sq);
 });
+
+/* ---------------- Position setup ---------------- */
+const HOME = { K: ["e1", "h1", "w"], Q: ["e1", "a1", "w"], k: ["e8", "h8", "b"], q: ["e8", "a8", "b"] };
+const castleOk = k => {
+  const [ks, rs, c] = HOME[k], king = setup.pieces[ks], rook = setup.pieces[rs];
+  return king?.type === "k" && king.color === c && rook?.type === "r" && rook.color === c;
+};
+function readPieces(chess) {
+  const out = {};
+  for (const row of chess.board()) for (const p of row) if (p) out[p.square] = { type: p.type, color: p.color };
+  return out;
+}
+function openSetup() {
+  $("promo").style.display = "none";
+  const rights = game.fen().split(" ")[2];
+  setup = { pieces: readPieces(game), turn: game.turn(), tool: "move", me: myColor, view: orientation,
+    castle: Object.fromEntries(Object.keys(HOME).map(k => [k, rights.includes(k)])) };
+  refreshSetup();
+}
+function closeSetup() {
+  setup = null; selected = null; dragFrom = null;
+  for (const c of $("side").children) c.hidden = c.id === "setup";
+}
+function refreshSetup() {
+  for (const c of $("side").children) c.hidden = c.id !== "setup";
+  document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === setup.tool));
+  document.querySelectorAll("[data-turn]").forEach(b => b.classList.toggle("on", b.dataset.turn === setup.turn));
+  document.querySelectorAll("[data-me]").forEach(b => b.classList.toggle("on", b.dataset.me === myColor));
+  document.querySelectorAll("[data-castle]").forEach(b => {
+    const ok = castleOk(b.dataset.castle);
+    b.disabled = !ok; b.checked = ok && setup.castle[b.dataset.castle];
+    b.parentElement.classList.toggle("off", !ok);
+  });
+  $("setupError").textContent = "";
+  drawArrow(null); render();
+}
+function setupMove(from, to) {
+  setup.pieces[to] = setup.pieces[from]; delete setup.pieces[from];
+  selected = null; refreshSetup();
+}
+function setupDown(s, p) {
+  if (setup.tool === "move") {
+    if (selected && selected !== s) { setupMove(selected, s); return; }
+    if (selected === s) selected = null;
+    else if (p) { selected = s; dragFrom = s; }
+  } else if (setup.tool === "erase") delete setup.pieces[s];
+  else {
+    const [color, type] = setup.tool;
+    if (p && p.color === color && p.type === type) delete setup.pieces[s];
+    else setup.pieces[s] = { color, type };
+  }
+  refreshSetup();
+}
+function setupFen(turn = setup.turn) {
+  const rows = [];
+  for (let r = 8; r >= 1; r--) {
+    let row = "", gap = 0;
+    for (const f of FILES) {
+      const p = setup.pieces[f + r];
+      if (!p) { gap++; continue; }
+      if (gap) { row += gap; gap = 0; }
+      row += p.color === "w" ? p.type.toUpperCase() : p.type;
+    }
+    rows.push(row + (gap || ""));
+  }
+  const rights = Object.keys(HOME).filter(k => castleOk(k) && setup.castle[k]).join("") || "-";
+  return `${rows.join("/")} ${turn} ${rights} - 0 1`;
+}
+/* The engine can crash on impossible positions, so refuse them with a clear reason. */
+function positionProblem(fen) {
+  const board = fen.split(" ")[0], count = ch => board.split(ch).length - 1;
+  if (count("K") !== 1) return "White needs exactly one king.";
+  if (count("k") !== 1) return "Black needs exactly one king.";
+  const rows = board.split("/");
+  if (/p/i.test(rows[0] + rows[7])) return "Pawns can't be on the first or last row.";
+  for (const [name, re, pawn] of [["White", /[A-Z]/g, "P"], ["Black", /[a-z]/g, "p"]]) {
+    if (count(pawn) > 8) return name + " has more than 8 pawns.";
+    if ((board.match(re) || []).length > 16) return name + " has more than 16 pieces.";
+  }
+  const parts = fen.split(" "), mover = parts[1];
+  parts[1] = mover === "w" ? "b" : "w"; parts[3] = "-";
+  try {
+    new Chess(fen);
+    if (new Chess(parts.join(" ")).inCheck())
+      return `${mover === "w" ? "Black" : "White"} is in check, so it must be ${mover === "w" ? "Black" : "White"}'s turn. Check the pieces or whose turn it is.`;
+  } catch { return "This position isn't valid. Check the pieces."; }
+  return null;
+}
+function beginGame() {
+  closeSetup();
+  const l = game.history({ verbose: true }).pop();
+  lastMove = l ? { from: l.from, to: l.to } : null;
+  orientation = myColor;
+  render(); analyze();
+}
+for (const c of ["w", "b"]) for (const t of ["k", "q", "r", "b", "n", "p"]) {
+  const b = document.createElement("button"), name = { k: "king", q: "queen", r: "rook", b: "bishop", n: "knight", p: "pawn" }[t];
+  b.dataset.tool = c + t;
+  b.setAttribute("aria-label", (c === "w" ? "White " : "Black ") + name);
+  b.innerHTML = `<img src="${PIECE_URL(c, t)}" alt="">`;
+  $("palette").appendChild(b);
+}
+document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => { setup.tool = b.dataset.tool; selected = null; refreshSetup(); });
+document.querySelectorAll("[data-turn]").forEach(b => b.onclick = () => { setup.turn = b.dataset.turn; refreshSetup(); });
+document.querySelectorAll("[data-me]").forEach(b => b.onclick = () => { setColor(b.dataset.me); refreshSetup(); });
+document.querySelectorAll("[data-castle]").forEach(b => b.onchange = () => { setup.castle[b.dataset.castle] = b.checked; });
+$("openSetup").onclick = openSetup;
+$("setupCancel").onclick = () => {
+  const { me, view } = setup;
+  closeSetup(); setColor(me); orientation = view; render(); renderAnalysis(!searching);
+};
+$("setupClear").onclick = () => { setup.pieces = {}; selected = null; refreshSetup(); };
+$("setupStart").onclick = () => {
+  setup.pieces = readPieces(new Chess()); setup.turn = "w"; selected = null;
+  for (const k in HOME) setup.castle[k] = true;
+  refreshSetup();
+};
+$("setupDone").onclick = () => {
+  const fen = setupFen(), problem = positionProblem(fen);
+  if (problem) { $("setupError").textContent = problem; return; }
+  game.load(fen); beginGame();
+};
+$("importBtn").onclick = () => {
+  const text = $("importText").value.trim();
+  const fail = m => { $("setupError").textContent = m; $("setupError").scrollIntoView({ block: "nearest" }); };
+  if (!text) return fail("Paste the moves or position first.");
+  const next = new Chess();
+  const isFen = /^([pnbrqk1-8]+\/){7}[pnbrqk1-8]+(\s|$)/i.test(text);
+  try {
+    if (isFen) {
+      const parts = text.split(/\s+/), defaults = ["", "w", "-", "-", "0", "1"];
+      const fen = defaults.map((d, i) => parts[i] || d).join(" ");
+      const problem = positionProblem(fen);
+      if (problem) return fail(problem);
+      next.load(fen); game.load(fen);
+    } else {
+      next.loadPgn(text);
+      if (!next.history().length) return fail("No moves found in that text.");
+      game.loadPgn(text);
+    }
+  } catch { return fail("Couldn't read that. Check that it is a full PGN or FEN."); }
+  $("importText").value = "";
+  beginGame();
+};
 
 /* ---------------- Controls ---------------- */
 function setColor(c) {
