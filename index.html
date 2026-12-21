@@ -106,6 +106,22 @@
   </div>
 
   <div id="side">
+    <div class="card" id="paste" hidden>
+      <div class="label">Review a game</div>
+      <p class="hint">Paste the moves of any game, then press Review. On Chess.com: open the game, press Share (or Download) and copy the PGN. On Lichess: open the game, press Share &amp; export and copy the PGN. A plain list like <b>e4 e5 Nf3 Nc6</b> works too.</p>
+      <textarea id="pasteText" aria-label="Game moves" placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ..." style="width:100%;min-height:120px;background:#1b1917;color:var(--text);border:1px solid #4a4743;border-radius:6px;padding:8px;font:13px ui-monospace,Menlo,monospace"></textarea>
+      <div class="label" style="margin-top:10px">I was playing</div>
+      <div class="row">
+        <button class="btn on" data-paste-me="w">♔ White</button>
+        <button class="btn" data-paste-me="b">♚ Black</button>
+      </div>
+      <div id="pasteError" role="alert" style="color:#ff8a7a;font-size:14px;margin-top:10px"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn on" id="pasteGo">📊 Review this game</button>
+        <button class="btn" id="pasteCancel">Cancel</button>
+      </div>
+    </div>
+
     <div class="card" id="review" hidden>
       <div class="label">Game review</div>
       <div id="reviewProgress">
@@ -226,6 +242,7 @@
       <div id="moves"></div>
       <div class="row" style="margin-top:10px">
         <button class="btn on" id="openReview">📊 Review game</button>
+        <button class="btn" id="openPaste">📋 Review a pasted game</button>
         <button class="btn" id="openSetup">✎ Set up position</button>
         <button class="btn" id="openPhoto">📷 From picture</button>
         <button class="btn" id="undo">↶ Undo</button>
@@ -257,7 +274,7 @@ let reviewPly = 0, viewChess = null;
 const shown = () => reviewing && viewChess ? viewChess : game;
 const pieceAt = s => setup ? setup.pieces[s] : shown().get(s);
 function showPanel(id) {
-  for (const c of $("side").children) c.hidden = id ? c.id !== id : (c.id === "setup" || c.id === "review");
+  for (const c of $("side").children) c.hidden = id ? c.id !== id : ["setup", "review", "paste"].includes(c.id);
 }
 let analysis = { lines: [], fen: null };
 
@@ -958,6 +975,67 @@ $("openReview").onclick = () => {
   runReview();
 };
 $("reviewRerun").onclick = () => runReview(true);
+
+/* ---------------- Review a pasted game ---------------- */
+let pasteMe = "w";
+function openPaste() {
+  $("promo").style.display = "none";
+  $("pasteError").textContent = "";
+  pasteMe = myColor;
+  document.querySelectorAll("[data-paste-me]").forEach(b => b.classList.toggle("on", b.dataset.pasteMe === pasteMe));
+  showPanel("paste");
+  $("pasteText").focus();
+}
+/* Turn pasted text into a game. Accepts full PGN, or just the moves, with or without numbers. */
+function parseGame(text) {
+  const tryPgn = t => { try { const c = new Chess(); c.loadPgn(t); return c.history().length ? c : null; } catch { return null; } };
+  const direct = tryPgn(text);
+  if (direct) return { game: direct };
+  // Fall back to reading the moves one by one, so a bad move can be named.
+  const headers = {}, fenTag = text.match(/\[FEN\s+"([^"]+)"\]/);
+  for (const m of text.matchAll(/\[(\w+)\s+"([^"]*)"\]/g)) headers[m[1]] = m[2];
+  const body = text.replace(/\[[^\]]*\]/g, " ").replace(/\{[^}]*\}/g, " ").replace(/;[^\n]*/g, " ")
+    .replace(/\([^()]*\)/g, " ").replace(/\$\d+/g, " ");
+  const tokens = body.split(/\s+/).map(t => t.replace(/^\d+\.+/, "").replace(/[!?]+$/, "")).filter(t => t && !/^(\d+\.+|1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(t));
+  if (!tokens.length) return { error: "No moves found. Paste the game's moves (PGN)." };
+  const c = new Chess();
+  if (fenTag) { try { c.load(fenTag[1]); } catch { return { error: "The FEN line in that game isn't valid." }; } }
+  for (const [k, v] of Object.entries(headers)) { try { c.header(k, v); } catch {} }
+  for (const [i, t] of tokens.entries()) {
+    const fixed = t.replace(/0/g, "O").replace(/^([a-h])x?([a-h][1-8])e\.?p\.?$/, "$1x$2");
+    let ok = null;
+    for (const cand of [t, fixed, t.replace(/=/, ""), t.replace(/([a-h][18])([QRBN])$/i, "$1=$2")]) {
+      try { ok = c.move(cand); break; } catch {}
+    }
+    if (!ok) {
+      const no = Math.floor(c.history().length / 2) + 1, dots = c.turn() === "w" ? "." : "…";
+      return { error: `Move ${no}${dots} "${t}" isn't a legal move here. Check the moves and try again.` };
+    }
+  }
+  return { game: c };
+}
+$("openPaste").onclick = openPaste;
+$("pasteCancel").onclick = () => { showPanel(null); renderAnalysis(!searching); };
+document.querySelectorAll("[data-paste-me]").forEach(b => b.onclick = () => {
+  pasteMe = b.dataset.pasteMe;
+  document.querySelectorAll("[data-paste-me]").forEach(x => x.classList.toggle("on", x === b));
+});
+$("pasteGo").onclick = () => {
+  const text = $("pasteText").value.trim();
+  if (!text) { $("pasteError").textContent = "Paste the game's moves first."; return; }
+  const res = parseGame(text);
+  if (res.error) { $("pasteError").textContent = res.error; return; }
+  const h = res.game.history({ verbose: true });
+  const headers = res.game.header ? res.game.header() : {};
+  game.load(h[0].before);
+  for (const [k, v] of Object.entries(headers)) { try { game.header(k, v); } catch {} }
+  for (const m of h) game.move(m.san);
+  $("pasteText").value = "";
+  setColor(pasteMe);
+  const l = hist().pop(); lastMove = l ? { from: l.from, to: l.to } : null;
+  review = null;
+  runReview();
+};
 $("reviewClose").onclick = closeReview;
 $("navFirst").onclick = () => goPly(0);
 $("navPrev").onclick = () => goPly(reviewPly - 1);
