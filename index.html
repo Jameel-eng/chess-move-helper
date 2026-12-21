@@ -109,6 +109,12 @@
     <div class="card" id="paste" hidden>
       <div class="label">Review a game</div>
       <p class="hint">Paste the moves of any game, then press Review. On Chess.com: open the game, press Share (or Download) and copy the PGN. On Lichess: open the game, press Share &amp; export and copy the PGN. A plain list like <b>e4 e5 Nf3 Nc6</b> works too.</p>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn" id="movesPicBtn">📷 Read moves from screenshots</button>
+        <input type="file" id="movesPicInput" accept="image/*" multiple hidden>
+      </div>
+      <p class="hint" style="margin-top:0">Screenshot the move list. If it doesn't fit in one, scroll and take more, then choose them all (top of the game first). You can also paste or drop them here.</p>
+      <div id="movesPicMsg" role="status" style="font-size:14px;margin-bottom:8px"></div>
       <textarea id="pasteText" aria-label="Game moves" placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ..." style="width:100%;min-height:120px;background:#1b1917;color:var(--text);border:1px solid #4a4743;border-radius:6px;padding:8px;font:13px ui-monospace,Menlo,monospace"></textarea>
       <div class="label" style="margin-top:10px">I was playing</div>
       <div class="row">
@@ -256,6 +262,7 @@
 <script type="module">
 import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
 import { readBoardImage, learnShapes } from "./photo.js";
+import { readMovesFromImages } from "./movesocr.js";
 
 const PIECE_URL = (c, p) =>
   `https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/piece/cburnett/${c}${p.toUpperCase()}.svg`;
@@ -687,8 +694,11 @@ $("openPhoto").onclick = () => { openSetup(); $("photoInput").click(); };
 $("photoInput").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) handlePicture(f); };
 document.addEventListener("paste", e => {
   if (reviewing) return;
-  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith("image/"));
-  if (item) { e.preventDefault(); handlePicture(item.getAsFile()); }
+  const items = [...(e.clipboardData?.items || [])].filter(i => i.type.startsWith("image/"));
+  if (!items.length) return;
+  e.preventDefault();
+  if (!$("paste").hidden) handleMovePictures(items.map(i => i.getAsFile()));
+  else handlePicture(items[0].getAsFile());
 });
 document.addEventListener("dragover", e => {
   if (reviewing || ![...(e.dataTransfer?.items || [])].some(i => i.kind === "file")) return;
@@ -697,8 +707,11 @@ document.addEventListener("dragover", e => {
 document.addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dropping"); });
 document.addEventListener("drop", e => {
   document.body.classList.remove("dropping");
-  const f = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith("image/"));
-  if (f && !reviewing) { e.preventDefault(); handlePicture(f); }
+  const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith("image/"));
+  if (!files.length || reviewing) return;
+  e.preventDefault();
+  if (!$("paste").hidden) handleMovePictures(files);
+  else handlePicture(files[0]);
 });
 
 $("setupClear").onclick = () => { setup.pieces = {}; selected = null; refreshSetup(); };
@@ -981,6 +994,7 @@ let pasteMe = "w";
 function openPaste() {
   $("promo").style.display = "none";
   $("pasteError").textContent = "";
+  if (!readingMoves) $("movesPicMsg").textContent = "";
   pasteMe = myColor;
   document.querySelectorAll("[data-paste-me]").forEach(b => b.classList.toggle("on", b.dataset.pasteMe === pasteMe));
   showPanel("paste");
@@ -1014,6 +1028,51 @@ function parseGame(text) {
   }
   return { game: c };
 }
+/* Screenshots of a move list → the moves, written into the box to check before reviewing. */
+let readingMoves = false;
+async function handleMovePictures(files) {
+  if (readingMoves || !files.length) return;
+  readingMoves = true;
+  const msg = $("movesPicMsg"), btn = $("movesPicBtn");
+  btn.disabled = true; $("pasteError").textContent = "";
+  msg.style.color = "var(--muted)";
+  msg.textContent = "Getting the text reader ready (first time takes a few seconds)…";
+  try {
+    // keep the order the pictures were taken in, when the names say it
+    files = [...files].sort((a, b) => (a.lastModified - b.lastModified) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const { moves, unsure } = await readMovesFromImages(files, {
+      onProgress: p => {
+        if (p.stage === "loading") msg.textContent = `Getting the text reader ready… ${Math.round(p.progress * 100)}%`;
+        if (p.stage === "reading") msg.textContent = files.length > 1 ? `Reading screenshot ${p.image} of ${p.of}…` : "Reading the moves…";
+      }
+    });
+    if (moves.length < 2) {
+      msg.style.color = "#ff8a7a";
+      msg.textContent = "I couldn't find a move list in that picture. Try a closer screenshot of just the moves.";
+      return;
+    }
+    let text = "";
+    moves.forEach((m, i) => {
+      if (i % 2 === 0) text += (i ? " " : "") + (i / 2 + 1) + ". ";
+      else text += " ";
+      text += m.san;
+    });
+    $("pasteText").value = text;
+    const sure = unsure.map(i => `${Math.floor(i / 2) + 1}${i % 2 ? "…" : "."} ${moves[i].san}`);
+    msg.style.color = "var(--text)";
+    msg.textContent = `Found ${moves.length} moves (up to move ${Math.ceil(moves.length / 2)}). ` +
+      (sure.length ? `Please check these, they were hard to read: ${sure.join(", ")}. ` : "") +
+      "If moves are missing at the end, add another screenshot or type them. Then press Review.";
+  } catch (err) {
+    console.error(err);
+    msg.style.color = "#ff8a7a";
+    msg.textContent = "Reading the picture failed. Check your internet connection (the text reader downloads once) and try again.";
+  } finally {
+    readingMoves = false; btn.disabled = false;
+  }
+}
+$("movesPicBtn").onclick = () => $("movesPicInput").click();
+$("movesPicInput").onchange = e => { const f = [...e.target.files]; e.target.value = ""; handleMovePictures(f); };
 $("openPaste").onclick = openPaste;
 $("pasteCancel").onclick = () => { showPanel(null); renderAnalysis(!searching); };
 document.querySelectorAll("[data-paste-me]").forEach(b => b.onclick = () => {
