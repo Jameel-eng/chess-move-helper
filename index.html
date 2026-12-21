@@ -64,6 +64,30 @@
   #castling label { font-size: 14px; } #castling label.off { opacity: .4; }
   #setupError { color: #ff8a7a; font-size: 14px; margin-top: 10px; }
   #importText { width: 100%; min-height: 64px; background: #1b1917; color: var(--text); border: 1px solid #4a4743; border-radius: 6px; padding: 8px; font: 13px ui-monospace, Menlo, monospace; }
+  .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px;
+    border-radius: 9px; font: 700 11px/1 -apple-system, sans-serif; color: #fff; vertical-align: middle; }
+  .sq .badge { position: absolute; top: -4px; right: -4px; z-index: 2; min-width: 24px; height: 24px; border-radius: 12px;
+    font-size: 13px; box-shadow: 0 1px 3px rgba(0,0,0,.5); pointer-events: none; }
+  #boardWrap .sq { overflow: visible; }
+  #reviewBar { height: 8px; background: #333; border-radius: 4px; overflow: hidden; margin: 8px 0 4px; }
+  #reviewFill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  #reviewMsg { color: var(--muted); font-size: 14px; }
+  .acc { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .acc div { background: #1b1917; border-radius: 6px; padding: 8px 10px; min-width: 0; }
+  #side { min-width: 0; }
+  .acc span { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acc b { font-size: 26px; }
+  #graph { width: 100%; height: 90px; display: block; border-radius: 4px; cursor: pointer; background: #403d39; }
+  #moveInfo { margin: 10px 0 6px; min-height: 44px; font-size: 15px; line-height: 1.5; }
+  #moveInfo .big { font-size: 18px; font-weight: 700; }
+  #summary { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 10px; }
+  #summary td { padding: 3px 4px; } #summary td:nth-child(1), #summary td:nth-child(4) { text-align: center; width: 40px; font-weight: 700; }
+  #reviewMoves { display: grid; grid-template-columns: 34px 1fr 1fr; gap: 2px 4px; max-height: 260px; overflow-y: auto;
+    margin-top: 10px; font: 14px ui-monospace, Menlo, monospace; }
+  #reviewMoves .n { color: var(--muted); padding: 3px 0; }
+  #reviewMoves button { text-align: left; background: none; border: none; color: var(--text); font: inherit; padding: 3px 6px;
+    border-radius: 4px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+  #reviewMoves button:hover { background: #3a3734; } #reviewMoves button.cur { background: #4a4743; }
   .waiting { color: var(--warn) !important; font-size: 20px !important; }
 </style>
 </head>
@@ -77,6 +101,42 @@
   </div>
 
   <div id="side">
+    <div class="card" id="review" hidden>
+      <div class="label">Game review</div>
+      <div id="reviewProgress">
+        <div id="reviewBar"><div id="reviewFill"></div></div>
+        <div id="reviewMsg">Starting…</div>
+      </div>
+      <div id="reviewBody" hidden>
+        <div class="acc">
+          <div><span id="nameW">White</span><b id="accW">–</b> <small>accuracy</small></div>
+          <div><span id="nameB">Black</span><b id="accB">–</b> <small>accuracy</small></div>
+        </div>
+        <svg id="graph" viewBox="0 0 400 90" preserveAspectRatio="none" aria-label="Evaluation graph"></svg>
+        <div id="moveInfo"></div>
+        <div class="row">
+          <button class="btn" id="navFirst" aria-label="First move">⏮</button>
+          <button class="btn" id="navPrev" aria-label="Previous move">◀</button>
+          <button class="btn" id="navNext" aria-label="Next move">▶</button>
+          <button class="btn" id="navLast" aria-label="Last move">⏭</button>
+        </div>
+        <table id="summary"></table>
+        <div id="reviewMoves"></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn on" id="reviewClose">Back to game</button>
+        <label style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px">
+          Depth
+          <select id="reviewDepth">
+            <option value="14">Quick</option>
+            <option value="18" selected>Normal</option>
+            <option value="22">Deep (slow)</option>
+          </select>
+        </label>
+        <button class="btn" id="reviewRerun">Review again</button>
+      </div>
+    </div>
+
     <div class="card" id="setup" hidden>
       <div class="label">Set up your game</div>
       <p class="hint">Make the board look like your game. Drag pieces to move them, or pick a piece below and tap squares to place it.</p>
@@ -150,6 +210,7 @@
       <div class="label">Game — <span id="status">White to move</span></div>
       <div id="moves"></div>
       <div class="row" style="margin-top:10px">
+        <button class="btn on" id="openReview">📊 Review game</button>
         <button class="btn" id="openSetup">✎ Set up position</button>
         <button class="btn" id="undo">↶ Undo</button>
         <button class="btn" id="flip">⇅ Flip board</button>
@@ -173,16 +234,23 @@ let selected = null;
 let lastMove = null;
 let pendingPromo = null;
 let setup = null; // while editing: { pieces, turn, castle, tool }
-const pieceAt = s => setup ? setup.pieces[s] : game.get(s);
+let review = null;     // finished review data (also saved)
+let reviewing = false; // review panel open
+let reviewPly = 0, viewChess = null;
+const shown = () => reviewing && viewChess ? viewChess : game;
+const pieceAt = s => setup ? setup.pieces[s] : shown().get(s);
+function showPanel(id) {
+  for (const c of $("side").children) c.hidden = id ? c.id !== id : (c.id === "setup" || c.id === "review");
+}
 let analysis = { lines: [], fen: null };
 
 const $ = id => document.getElementById(id);
 const boardEl = $("board");
 
 /* ---------------- Engine (Stockfish in a Web Worker) ---------------- */
-const SF_URL = "https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js";
-const engine = new Worker(URL.createObjectURL(
-  new Blob([`importScripts("${SF_URL}");`], { type: "application/javascript" })));
+// Stockfish 18 lite (GPLv3, https://github.com/nmrugg/stockfish.js), served with the app.
+const ENGINE_URL = "engine/stockfish-18-lite-single.js";
+const engine = new Worker(ENGINE_URL);
 let engineReady = false, searching = false, queued = null, currentFen = null;
 
 engine.onmessage = e => {
@@ -213,16 +281,17 @@ function startSearch(fen) {
   engine.postMessage("position fen " + fen);
   engine.postMessage("go depth " + $("depth").value);
 }
-function parseInfo(line) {
-  if (currentFen !== game.fen() || queued) return;
+function parseUci(line) {
   const t = line.split(" ");
   const get = k => t[t.indexOf(k) + 1];
-  const mpv = t.includes("multipv") ? +get("multipv") : 1;
-  const depth = +get("depth");
   const si = t.indexOf("score");
-  const kind = t[si + 1], val = +t[si + 2];
-  const pv = t.slice(t.indexOf("pv") + 1);
-  analysis.lines[mpv - 1] = { depth, kind, val, pv };
+  return { mpv: t.includes("multipv") ? +get("multipv") : 1, depth: +get("depth"),
+    kind: t[si + 1], val: +t[si + 2], pv: t.slice(t.indexOf("pv") + 1) };
+}
+function parseInfo(line) {
+  if (currentFen !== game.fen() || queued) return;
+  const { mpv, ...l } = parseUci(line);
+  analysis.lines[mpv - 1] = l;
   renderAnalysis(false);
 }
 
@@ -249,8 +318,8 @@ function pvToSan(fen, pv, max = 8) {
 
 function renderAnalysis(done) {
   const bestEl = $("best"), note = $("bestNote");
+  if (setup || reviewing) return;
   drawArrow(null);
-  if (setup) return;
   bestEl.classList.remove("waiting");
 
   if (game.isGameOver()) {
@@ -300,18 +369,22 @@ function squares() {
 
 function render() {
   boardEl.innerHTML = "";
-  const legal = selected && !setup ? game.moves({ square: selected, verbose: true }) : [];
+  const g = shown();
+  const lm = reviewing ? (reviewPly ? hist()[reviewPly - 1] : null) : lastMove;
+  const badge = reviewing && review && reviewPly ? review.moves[reviewPly - 1] : null;
+  const legal = selected && !setup && !reviewing ? game.moves({ square: selected, verbose: true }) : [];
   const targets = new Set(legal.map(m => m.to));
   const sqs = squares();
   let kingInCheck = null;
-  if (!setup && game.inCheck()) {
-    for (const s of sqs) { const p = game.get(s); if (p && p.type === "k" && p.color === game.turn()) kingInCheck = s; }
+  if (!setup && g.inCheck()) {
+    for (const s of sqs) { const p = g.get(s); if (p && p.type === "k" && p.color === g.turn()) kingInCheck = s; }
   }
   sqs.forEach((s, i) => {
     const fi = FILES.indexOf(s[0]), r = +s[1];
     const el = document.createElement("div");
     el.className = "sq " + ((fi + r) % 2 === 1 ? "l" : "d");
-    if (!setup && lastMove && (s === lastMove.from || s === lastMove.to)) el.classList.add("last");
+    if (!setup && lm && (s === lm.from || s === lm.to)) el.classList.add("last");
+    if (badge && s === lm.to) el.insertAdjacentHTML("beforeend", badgeHtml(badge.cls));
     if (s === selected) el.classList.add("sel");
     if (s === kingInCheck) el.classList.add("check");
     el.dataset.sq = s;
@@ -326,6 +399,7 @@ function render() {
   });
   renderMoves();
   $("status").textContent = statusText();
+  if (!setup) save();
 }
 
 function statusText() {
@@ -350,13 +424,13 @@ function sqCenter(s) {
   if (orientation === "b") { x = 7 - x; y = 7 - y; }
   return [x + .5, y + .5];
 }
-function drawArrow(uci) {
+function drawArrow(uci, color = "#15781B") {
   const svg = $("arrows");
   if (!uci) { svg.innerHTML = ""; return; }
   const [x1, y1] = sqCenter(uci.slice(0, 2)), [x2, y2] = sqCenter(uci.slice(2, 4));
   const ang = Math.atan2(y2 - y1, x2 - x1), len = Math.hypot(x2 - x1, y2 - y1) - .3;
   svg.innerHTML = `
-    <g transform="translate(${x1} ${y1}) rotate(${ang * 180 / Math.PI})" opacity=".8" fill="#15781B">
+    <g transform="translate(${x1} ${y1}) rotate(${ang * 180 / Math.PI})" opacity=".8" fill="${color}">
       <rect x="0" y="-.09" width="${len}" height=".18" />
       <polygon points="${len},-.27 ${len + .3},0 ${len},.27" />
     </g>`;
@@ -394,6 +468,7 @@ boardEl.addEventListener("pointerdown", e => {
   const el = e.target.closest(".sq"); if (!el) return;
   const s = el.dataset.sq, p = pieceAt(s);
   if (setup) { setupDown(s, p); return; }
+  if (reviewing) return;
   if (selected && selected !== s && tryMove(selected, s)) return;
   if (p && p.color === game.turn()) { selected = s; dragFrom = s; }
   else selected = null;
@@ -427,10 +502,10 @@ function openSetup() {
 }
 function closeSetup() {
   setup = null; selected = null; dragFrom = null;
-  for (const c of $("side").children) c.hidden = c.id === "setup";
+  showPanel(null);
 }
 function refreshSetup() {
-  for (const c of $("side").children) c.hidden = c.id !== "setup";
+  showPanel("setup");
   document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === setup.tool));
   document.querySelectorAll("[data-turn]").forEach(b => b.classList.toggle("on", b.dataset.turn === setup.turn));
   document.querySelectorAll("[data-me]").forEach(b => b.classList.toggle("on", b.dataset.me === myColor));
@@ -551,6 +626,262 @@ $("importBtn").onclick = () => {
   beginGame();
 };
 
+/* ---------------- Saving (survives refresh) ---------------- */
+const STORE = "chess-move-helper-v1";
+const hist = () => game.history({ verbose: true });
+const startFen = () => { const h = hist(); return h.length ? h[0].before : game.fen(); };
+const gameKey = () => startFen() + "|" + game.history().join(" ");
+function save() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ start: startFen(), moves: game.history(), myColor, orientation,
+      depth: $("depth").value, reviewDepth: $("reviewDepth").value,
+      review: review && review.key === gameKey() ? review : null }));
+  } catch { /* storage full or blocked: keep playing without saving */ }
+}
+function restore() {
+  let s;
+  try { s = JSON.parse(localStorage.getItem(STORE)); } catch { return; }
+  if (!s) return;
+  try { game.load(s.start); for (const m of s.moves) game.move(m); }
+  catch { game.reset(); return; }
+  setColor(s.myColor === "b" ? "b" : "w");
+  orientation = s.orientation === "b" ? "b" : "w";
+  for (const [id, v] of [["depth", s.depth], ["reviewDepth", s.reviewDepth]])
+    if ([...$(id).options].some(o => o.value === v)) $(id).value = v;
+  review = s.review && s.review.key === gameKey() ? s.review : null;
+  const l = hist().pop();
+  lastMove = l ? { from: l.from, to: l.to } : null;
+}
+
+/* ---------------- Game review ----------------
+   Move ratings use the same expected-points thresholds Chess.com publishes:
+   loss in win chance ≤2% excellent, ≤5% good, ≤10% inaccuracy, ≤20% mistake, more is a blunder. */
+const CLASSES = {
+  brilliant:  { name: "Brilliant",  sym: "!!", color: "#1baaa6" },
+  great:      { name: "Great move", sym: "!",  color: "#5b8bb0" },
+  best:       { name: "Best move",  sym: "★",  color: "#81b64c" },
+  excellent:  { name: "Excellent",  sym: "✦",  color: "#96bc4b" },
+  good:       { name: "Good",       sym: "✓",  color: "#77915f" },
+  forced:     { name: "Forced",     sym: "□",  color: "#7d8a8f" },
+  inaccuracy: { name: "Inaccuracy", sym: "?!", color: "#e6b422" },
+  mistake:    { name: "Mistake",    sym: "?",  color: "#e58f2a" },
+  miss:       { name: "Miss",       sym: "✕",  color: "#e8695b" },
+  blunder:    { name: "Blunder",    sym: "??", color: "#ca3431" },
+};
+const GOOD = new Set(["brilliant", "great", "best", "excellent", "good", "forced"]);
+const badgeHtml = c => `<span class="badge" style="background:${CLASSES[c].color}" title="${CLASSES[c].name}">${CLASSES[c].sym}</span>`;
+const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+const winPct = l => l.kind === "mate" ? (l.val > 0 ? 100 : 0) : 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * l.val)) - 1);
+
+/* A piece left where the opponent can win material by taking it. */
+function isSacrifice(m, fenAfter) {
+  const type = m.promotion || m.piece;
+  if (type === "k" || (type === "p" && !m.promotion)) return false;
+  const c = new Chess(fenAfter), opp = c.turn();
+  const att = c.attackers(m.to, opp);
+  if (!att.length) return false;
+  const minAtt = Math.min(...att.map(s => VAL[c.get(s).type]));
+  const defended = c.attackers(m.to, m.color).length > 0;
+  const lost = defended ? VAL[type] - minAtt : VAL[type];
+  return lost - (m.captured ? VAL[m.captured] : 0) >= 2;
+}
+
+let reviewWorker = null, reviewJob = null;
+function reviewEngine() {
+  if (reviewWorker) return reviewWorker.ready;
+  const w = new Worker(ENGINE_URL);
+  reviewWorker = { w, handler: null };
+  reviewWorker.ready = new Promise(res => {
+    w.onmessage = e => {
+      const l = String(e.data);
+      if (l === "uciok") { w.postMessage("setoption name MultiPV value 2"); w.postMessage("isready"); }
+      else if (l === "readyok") res();
+      else reviewWorker?.handler?.(l);
+    };
+  });
+  w.postMessage("uci");
+  return reviewWorker.ready;
+}
+function evalFen(fen, depth) {
+  return new Promise(res => {
+    const lines = [];
+    reviewWorker.handler = l => {
+      if (l.startsWith("info") && l.includes(" pv ") && !l.includes("bound")) { const x = parseUci(l); lines[x.mpv - 1] = x; }
+      else if (l.startsWith("bestmove")) { reviewWorker.handler = null; res(lines.filter(Boolean)); }
+    };
+    reviewWorker.w.postMessage("position fen " + fen);
+    reviewWorker.w.postMessage("go depth " + depth);
+  });
+}
+function stopReviewJob() {
+  reviewJob = null;
+  if (reviewWorker) { reviewWorker.w.terminate(); reviewWorker = null; }
+}
+
+async function runReview(force = false) {
+  const h = hist();
+  if (!h.length) return;
+  reviewing = true; selected = null;
+  if (searching) { queued = null; engine.postMessage("stop"); }
+  showPanel("review");
+  if (!force && review && review.key === gameKey()) { showReview(h.length); return; }
+
+  stopReviewJob();
+  const job = reviewJob = {}, depth = +$("reviewDepth").value;
+  $("reviewProgress").hidden = false; $("reviewBody").hidden = true;
+  const progress = (done, total) => {
+    $("reviewFill").style.width = (100 * done / total) + "%";
+    $("reviewMsg").textContent = `Analyzing move ${Math.min(done, total - 1)} of ${total - 1}…`;
+  };
+  progress(0, h.length + 1);
+  viewChess = new Chess(startFen()); reviewPly = 0; render();
+  await reviewEngine();
+
+  const replay = new Chess(h[0].before), pos = [];
+  const snap = () => ({ fen: replay.fen(), legal: replay.moves().length,
+    term: replay.isCheckmate() ? "mate" : replay.isDraw() ? "draw" : null });
+  pos.push(snap());
+  for (const m of h) { replay.move(m.san); pos.push(snap()); }
+
+  for (const [i, p] of pos.entries()) {
+    if (reviewJob !== job) return;
+    if (p.term === "mate") Object.assign(p, { win: 0, kind: "mate", val: 0 });
+    else if (p.term === "draw") Object.assign(p, { win: 50, kind: "cp", val: 0 });
+    else {
+      const [a, b] = await evalFen(p.fen, depth);
+      if (reviewJob !== job) return;
+      if (!a) Object.assign(p, { win: 50, kind: "cp", val: 0 });
+      else Object.assign(p, { win: winPct(a), kind: a.kind, val: a.val, best: a.pv[0], second: b ? winPct(b) : null });
+    }
+    progress(i + 1, pos.length);
+  }
+
+  const moves = [];
+  h.forEach((m, i) => {
+    const P = pos[i], Q = pos[i + 1];
+    const before = P.win, after = 100 - Q.win, loss = Math.max(0, before - after);
+    const uci = m.from + m.to + (m.promotion || "");
+    const prev = moves[i - 1];
+    let cls;
+    if (P.legal === 1) cls = "forced";
+    else if (uci === P.best) cls = "best";
+    else cls = loss <= 2 ? "excellent" : loss <= 5 ? "good" : loss <= 10 ? "inaccuracy" : loss <= 20 ? "mistake" : "blunder";
+    // Miss: the opponent just erred and this move let the chance slip, without losing the game.
+    if ((cls === "mistake" || cls === "blunder") && prev && ["mistake", "blunder", "miss"].includes(prev.cls)
+        && before >= 60 && after >= 35) cls = "miss";
+    // Great: the only good move (the next best is much worse). Simple recaptures don't count.
+    const recapture = m.captured && i > 0 && h[i - 1].captured && h[i - 1].to === m.to;
+    if (cls === "best" && P.second != null && before - P.second >= 15 && !recapture && Q.term !== "mate") cls = "great";
+    // Brilliant: a good piece sacrifice that keeps you at least equal, when quieter moves would not have been just as crushing.
+    const easyWin = P.second != null && P.second >= 97;
+    if ((cls === "best" || cls === "great" || cls === "excellent") && after >= 50 && !easyWin && isSacrifice(m, Q.fen))
+      cls = "brilliant";
+    const acc = Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669));
+    moves.push({ san: m.san, color: m.color, cls, acc, best: P.best || null,
+      bestSan: P.best ? pvToSan(P.fen, [P.best], 1)[0] : null });
+  });
+  const accOf = c => { const a = moves.filter(m => m.color === c); return a.length ? a.reduce((s, m) => s + m.acc, 0) / a.length : null; };
+  const headers = game.header ? game.header() : {};
+  review = { key: gameKey(), depth, moves, acc: { w: accOf("w"), b: accOf("b") },
+    pos: pos.map(p => ({ fen: p.fen, kind: p.kind, val: p.val, term: p.term })),
+    names: { w: headers.White && headers.White !== "?" ? headers.White : "White",
+             b: headers.Black && headers.Black !== "?" ? headers.Black : "Black" } };
+  stopReviewJob();
+  save();
+  showReview(h.length);
+}
+
+function showReview(ply) {
+  $("reviewProgress").hidden = true; $("reviewBody").hidden = false;
+  const R = review;
+  $("nameW").textContent = "♔ " + R.names.w; $("nameB").textContent = "♚ " + R.names.b;
+  $("accW").textContent = R.acc.w == null ? "–" : R.acc.w.toFixed(1);
+  $("accB").textContent = R.acc.b == null ? "–" : R.acc.b.toFixed(1);
+  const order = Object.keys(CLASSES);
+  const count = (c, k) => R.moves.filter(m => m.color === c && m.cls === k).length;
+  $("summary").innerHTML = order.map(k => `<tr><td>${count("w", k)}</td><td>${badgeHtml(k)}</td><td>${CLASSES[k].name}</td><td>${count("b", k)}</td></tr>`).join("");
+  let html = "";
+  const firstColor = R.moves[0].color;
+  let no = +R.pos[0].fen.split(" ")[5];
+  const cell = i => i < 0 || i >= R.moves.length ? "<span></span>"
+    : `<button data-ply="${i + 1}">${R.moves[i].san} ${badgeHtml(R.moves[i].cls)}</button>`;
+  for (let i = firstColor === "b" ? -1 : 0; i < R.moves.length; i += 2, no++)
+    html += `<span class="n">${no}.</span>${cell(i)}${cell(i + 1)}`;
+  $("reviewMoves").innerHTML = html;
+  goPly(ply);
+}
+
+function whiteView(p) {
+  const v = p.fen.split(" ")[1] === "w" ? p.val : -p.val;
+  if (p.term === "mate") return "Checkmate";
+  if (p.term === "draw") return "Draw";
+  if (p.kind === "mate") return v > 0 ? `White mates in ${v}` : `Black mates in ${-v}`;
+  return (v >= 0 ? "+" : "") + (v / 100).toFixed(2);
+}
+function drawGraph() {
+  const R = review, n = R.pos.length - 1, W = 400, H = 90;
+  const wv = p => { const l = { kind: p.kind, val: p.fen.split(" ")[1] === "w" ? p.val : -p.val };
+    if (p.term === "mate") return p.fen.split(" ")[1] === "w" ? 0 : 100;
+    return winPct(l); };
+  const pts = R.pos.map((p, i) => [i / Math.max(1, n) * W, H * (1 - wv(p) / 100)]);
+  const dots = R.moves.map((m, i) => ["mistake", "blunder", "miss", "brilliant", "great"].includes(m.cls)
+    ? `<circle cx="${pts[i + 1][0]}" cy="${pts[i + 1][1]}" r="3.5" fill="${CLASSES[m.cls].color}" stroke="#fff" stroke-width="1"/>` : "").join("");
+  $("graph").innerHTML = `
+    <polygon fill="#f0f0f0" points="0,${H} ${pts.map(p => p.join(",")).join(" ")} ${W},${H}"/>
+    <line x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}" stroke="#888" stroke-width=".5"/>
+    <line x1="${pts[reviewPly][0]}" y1="0" x2="${pts[reviewPly][0]}" y2="${H}" stroke="#6fbf4a" stroke-width="2"/>${dots}`;
+}
+function goPly(k) {
+  const R = review, n = R.moves.length;
+  reviewPly = Math.max(0, Math.min(n, k));
+  viewChess = new Chess(R.pos[reviewPly].fen);
+  render();
+  const m = R.moves[reviewPly - 1];
+  if (m) {
+    const c = CLASSES[m.cls];
+    const label = `${+R.pos[reviewPly - 1].fen.split(" ")[5]}${m.color === "w" ? "." : "…"} ${m.san}`;
+    const better = !GOOD.has(m.cls) || m.cls === "good" || m.cls === "excellent";
+    $("moveInfo").innerHTML = `<div class="big" style="color:${c.color}">${badgeHtml(m.cls)} ${label} — ${c.name}</div>
+      ${better && m.bestSan ? `Best was <b>${m.bestSan}</b> · ` : ""}Eval ${whiteView(R.pos[reviewPly])}`;
+    drawArrow(better && m.best ? m.best : null, "#15781B");
+  } else {
+    $("moveInfo").innerHTML = `<div class="big">Start of the game</div>Use ▶ or your arrow keys to step through the moves.`;
+    drawArrow(null);
+  }
+  document.querySelectorAll("#reviewMoves button").forEach(b => {
+    const on = +b.dataset.ply === reviewPly; b.classList.toggle("cur", on);
+    if (on) b.scrollIntoView({ block: "nearest" });
+  });
+  drawGraph();
+}
+function closeReview() {
+  stopReviewJob();
+  reviewing = false; viewChess = null;
+  showPanel(null);
+  render(); analyze();
+}
+$("openReview").onclick = () => {
+  if (!hist().length) { $("bestNote").textContent = "Enter or paste some moves first, then review the game."; return; }
+  runReview();
+};
+$("reviewRerun").onclick = () => runReview(true);
+$("reviewClose").onclick = closeReview;
+$("navFirst").onclick = () => goPly(0);
+$("navPrev").onclick = () => goPly(reviewPly - 1);
+$("navNext").onclick = () => goPly(reviewPly + 1);
+$("navLast").onclick = () => goPly(review.moves.length);
+$("reviewMoves").onclick = e => { const b = e.target.closest("[data-ply]"); if (b) goPly(+b.dataset.ply); };
+$("graph").onclick = e => {
+  const r = $("graph").getBoundingClientRect();
+  goPly(Math.round((e.clientX - r.left) / r.width * review.moves.length));
+};
+document.addEventListener("keydown", e => {
+  if (!reviewing || $("reviewBody").hidden || e.target.matches("input, textarea, select")) return;
+  const k = { ArrowLeft: reviewPly - 1, ArrowRight: reviewPly + 1, Home: 0, End: review.moves.length }[e.key];
+  if (k !== undefined) { e.preventDefault(); goPly(k); }
+});
+$("reviewDepth").onchange = save;
+
 /* ---------------- Controls ---------------- */
 function setColor(c) {
   myColor = c; orientation = c;
@@ -574,8 +905,9 @@ $("playBest").onclick = () => {
   const u = top.pv[0];
   doMove({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined });
 };
-$("depth").onchange = analyze;
+$("depth").onchange = () => { save(); analyze(); };
 
+restore();
 render(); renderAnalysis(false);
 </script>
 </body>
