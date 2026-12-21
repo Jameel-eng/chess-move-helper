@@ -63,6 +63,11 @@
   #setup .label:first-child { margin-top: 0; }
   #castling label { font-size: 14px; } #castling label.off { opacity: .4; }
   #setupError { color: #ff8a7a; font-size: 14px; margin-top: 10px; }
+  #photoMsg { color: var(--text); font-size: 14px; line-height: 1.45; margin-top: 8px; }
+  #photoMsg:empty { display: none; }
+  #photoMsg.bad { color: #ff8a7a; }
+  #photoPreview { display: block; max-width: 100%; max-height: 180px; margin-top: 8px; border-radius: 4px; }
+  body.dropping #boardWrap { outline: 3px dashed var(--accent); outline-offset: 4px; }
   #importText { width: 100%; min-height: 64px; background: #1b1917; color: var(--text); border: 1px solid #4a4743; border-radius: 6px; padding: 8px; font: 13px ui-monospace, Menlo, monospace; }
   .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px;
     border-radius: 9px; font: 700 11px/1 -apple-system, sans-serif; color: #fff; vertical-align: middle; }
@@ -138,6 +143,15 @@
     </div>
 
     <div class="card" id="setup" hidden>
+      <div class="label">From a picture</div>
+      <p class="hint">Take a screenshot of the board (Chess.com, Lichess or any chess app), then choose it here, paste it (Ctrl+V / ⌘V) or drop it on the board.</p>
+      <div class="row">
+        <button class="btn on" id="photoBtn">📷 Choose picture</button>
+        <input type="file" id="photoInput" accept="image/*" hidden>
+      </div>
+      <div id="photoMsg" role="status"></div>
+      <canvas id="photoPreview" hidden></canvas>
+
       <div class="label">Set up your game</div>
       <p class="hint">Make the board look like your game. Drag pieces to move them, or pick a piece below and tap squares to place it.</p>
       <div class="row">
@@ -145,6 +159,7 @@
         <button class="btn" data-tool="erase">✕ Erase</button>
         <button class="btn" id="setupStart">Starting position</button>
         <button class="btn" id="setupClear">Clear board</button>
+        <button class="btn" id="setupRotate" title="Use if the picture was read upside down">↻ Turn board around</button>
       </div>
       <div id="palette"></div>
       <div class="label">I am playing</div>
@@ -212,6 +227,7 @@
       <div class="row" style="margin-top:10px">
         <button class="btn on" id="openReview">📊 Review game</button>
         <button class="btn" id="openSetup">✎ Set up position</button>
+        <button class="btn" id="openPhoto">📷 From picture</button>
         <button class="btn" id="undo">↶ Undo</button>
         <button class="btn" id="flip">⇅ Flip board</button>
         <button class="btn" id="reset">New game</button>
@@ -222,6 +238,7 @@
 
 <script type="module">
 import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
+import { readBoardImage, learnShapes } from "./photo.js";
 
 const PIECE_URL = (c, p) =>
   `https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/piece/cburnett/${c}${p.toUpperCase()}.svg`;
@@ -496,6 +513,7 @@ function readPieces(chess) {
 function openSetup() {
   $("promo").style.display = "none";
   const rights = game.fen().split(" ")[2];
+  photoMsg(""); $("photoPreview").hidden = true; photoShapes = null;
   setup = { pieces: readPieces(game), turn: game.turn(), tool: "move", me: myColor, view: orientation,
     castle: Object.fromEntries(Object.keys(HOME).map(k => [k, rights.includes(k)])) };
   refreshSetup();
@@ -592,6 +610,80 @@ $("setupCancel").onclick = () => {
   const { me, view } = setup;
   closeSetup(); setColor(me); orientation = view; render(); renderAnalysis(!searching);
 };
+$("setupRotate").onclick = () => {
+  const turned = {};
+  for (const [sq, p] of Object.entries(setup.pieces)) turned[FILES[7 - FILES.indexOf(sq[0])] + (9 - +sq[1])] = p;
+  setup.pieces = turned; selected = null; refreshSetup();
+};
+
+/* ---------------- Position from a picture ---------------- */
+let photoShapes = null; // shapes from the last picture, learned once the user confirms the position
+const photoMsg = (text, bad = false) => { $("photoMsg").textContent = text; $("photoMsg").classList.toggle("bad", bad); };
+function loadPicture(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => res(img); img.onerror = () => rej(new Error("not an image"));
+    img.src = url;
+  });
+}
+function showPreview(img, g, scale) {
+  const c = $("photoPreview"), k = Math.min(1, 360 / Math.max(img.naturalWidth, img.naturalHeight));
+  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  const f = k / scale;
+  ctx.strokeStyle = "#6fbf4a"; ctx.lineWidth = 2;
+  ctx.strokeRect(g.x * f, g.y * f, 8 * g.sx * f, 8 * g.sy * f);
+  ctx.globalAlpha = .5; ctx.lineWidth = 1;
+  for (let i = 1; i < 8; i++) {
+    ctx.beginPath(); ctx.moveTo((g.x + i * g.sx) * f, g.y * f); ctx.lineTo((g.x + i * g.sx) * f, (g.y + 8 * g.sy) * f); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(g.x * f, (g.y + i * g.sy) * f); ctx.lineTo((g.x + 8 * g.sx) * f, (g.y + i * g.sy) * f); ctx.stroke();
+  }
+  c.hidden = false;
+}
+async function handlePicture(file) {
+  if (!file || !file.type.startsWith("image/")) return photoMsg("That isn't a picture. Choose a screenshot of the board.", true);
+  if (!setup) openSetup();
+  $("photoPreview").hidden = true;
+  photoMsg("Reading the board…");
+  let img;
+  try { img = await loadPicture(file); } catch { return photoMsg("Couldn't open that picture.", true); }
+  let res;
+  try { res = await readBoardImage(img); }
+  catch (e) { return photoMsg(e.message || "Couldn't read that picture.", true); }
+  finally { URL.revokeObjectURL(img.src); }
+  if (!res) return photoMsg("Couldn't find a chess board in that picture. Use a straight-on screenshot of a flat board, cropped close to it. Photos of a real board won't work.", true);
+  setup.pieces = res.pieces; photoShapes = res.shapes;
+  for (const k in HOME) setup.castle[k] = true;
+  setColor(res.flipped ? "b" : "w");
+  setup.turn = res.turn || myColor;
+  selected = null; refreshSetup();
+  showPreview(img, res.grid, res.scale);
+  const n = Object.keys(res.pieces).length;
+  photoMsg(`Found the board and ${n} pieces. ` +
+    (res.turn ? `It looks like it's ${res.turn === "w" ? "White" : "Black"}'s turn. ` : "Choose whose turn it is below. ") +
+    "Compare the board with your game and fix any wrong piece (drag, Erase, or pick a piece and tap). Then press Start from here. Your fixes teach the app your piece style.");
+  $("boardWrap").scrollIntoView({ block: "nearest" });
+}
+$("photoBtn").onclick = () => $("photoInput").click();
+$("openPhoto").onclick = () => { openSetup(); $("photoInput").click(); };
+$("photoInput").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) handlePicture(f); };
+document.addEventListener("paste", e => {
+  if (reviewing) return;
+  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith("image/"));
+  if (item) { e.preventDefault(); handlePicture(item.getAsFile()); }
+});
+document.addEventListener("dragover", e => {
+  if (reviewing || ![...(e.dataTransfer?.items || [])].some(i => i.kind === "file")) return;
+  e.preventDefault(); document.body.classList.add("dropping");
+});
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dropping"); });
+document.addEventListener("drop", e => {
+  document.body.classList.remove("dropping");
+  const f = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith("image/"));
+  if (f && !reviewing) { e.preventDefault(); handlePicture(f); }
+});
+
 $("setupClear").onclick = () => { setup.pieces = {}; selected = null; refreshSetup(); };
 $("setupStart").onclick = () => {
   setup.pieces = readPieces(new Chess()); setup.turn = "w"; selected = null;
@@ -601,6 +693,7 @@ $("setupStart").onclick = () => {
 $("setupDone").onclick = () => {
   const fen = setupFen(), problem = positionProblem(fen);
   if (problem) { $("setupError").textContent = problem; return; }
+  if (photoShapes) { learnShapes(photoShapes, setup.pieces); photoShapes = null; }
   game.load(fen); beginGame();
 };
 $("importBtn").onclick = () => {
