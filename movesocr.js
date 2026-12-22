@@ -53,17 +53,23 @@ function moveListAreas(data, scale, W, H) {
   // the move list: the group with the most move-like words, preferring tall columns over a few long lines
   const rows = g => new Set(g.map(b => Math.round(b.y0 / lh))).size;
   const ranked = [...groups.values()].filter(g => g.length >= 3).sort((a, b) => (b.length + 2 * rows(b)) - (a.length + 2 * rows(a))).slice(0, 3);
-  return ranked.map(best => {
+  // Each list is cut out twice: closely (reads cleaner), and with room above and below, because the first or
+  // last row is often too badly read to be counted here. The search keeps whichever gives the better game.
+  const cut = (best, room) => {
     const x0 = Math.min(...best.map(b => b.x0)) - 4 * lh, x1 = Math.max(...best.map(b => b.x1)) + 1.5 * lh;
-    const y0 = Math.min(...best.map(b => b.y0)) - 1.2 * lh, y1 = Math.max(...best.map(b => b.y1)) + 1.2 * lh;
+    const y0 = Math.min(...best.map(b => b.y0)) - room * lh, y1 = Math.max(...best.map(b => b.y1)) + room * lh;
     const c = v => Math.max(0, v / scale);
     return [c(x0), c(y0), Math.min(W, x1 / scale) - c(x0), Math.min(H, y1 / scale) - c(y0)];
-  }).filter(c => c[2] > 20 && c[3] > 20);
+  };
+  const areas = ranked.flatMap(g => [cut(g, 1.2), cut(g, 4)]);
+  // a picture that is mostly move list: read all of it too
+  if (areas.length && areas[1][2] > 0.5 * W && areas[1][3] > 0.6 * H) areas.push([0, 0, W, H]);
+  return areas.filter(c => c[2] > 20 && c[3] > 20);
 }
 
 /* ---------- comparing a read word with a move ---------- */
 // Pairs the text reader often mixes up in move lists.
-const LOOKALIKE = new Set(["4a", "4d", "5b", "5d", "6d", "6e", "8a",  "4A", "5s", "5S", "6b", "6é", "6G", "1l", "1I", "1i", "1|", "0O", "0o", "oO",
+const LOOKALIKE = new Set(["4a", "4d", "5b", "5d", "6e", "8a",  "4A", "5s", "5S", "6b", "6é", "6G", "1l", "1I", "1i", "1|", "0O", "0o", "oO",
   "c¢", "8B", "3s", "g9", "2z", "2Z", "7T", "e6", "hn", "xX", "xk", "+t"].flatMap(p => [p, p[1] + p[0]]));
 function dist(a, b) {
   const m = a.length, n = b.length, D = Array.from({ length: m + 1 }, (_, i) => [i]);
@@ -129,69 +135,89 @@ function words(text, image, seg = 0) {
   return out;
 }
 
-/* Beam search: the best-matching run of legal moves through the words. */
+/* Find the best-matching run of legal moves through the words.
+   Goes word by word, keeping the best few games that end at each word. */
 function bestGame(tokens, startFen) {
   const ply0 = (() => { const f = startFen.split(" "); return 2 * (+f[5] - 1) + (f[1] === "b" ? 1 : 0); })();
-  const MIN = 0.55, SKIP = 0.35, JUMP = 0.5, WILD = -0.3, PER_PART = 40, WINDOW = 5;
-  const legalCache = new Map();
+  const MIN = 0.55, SKIP = 0.35, JUMP = 0.5, WILD = -0.3, KEEP = 24, WINDOW = 5;
+  const legalCache = new Map(), optionCache = new Map();
   const legal = fen => {
-    if (!legalCache.has(fen)) legalCache.set(fen, new Chess(fen).moves({ verbose: true }));
-    return legalCache.get(fen);
+    let l = legalCache.get(fen);
+    if (!l) legalCache.set(fen, l = new Chess(fen).moves().map(san => ({ san, piece: /^[KQRBN]/.test(san) ? san[0].toLowerCase() : /^O/.test(san) ? "k" : "p" })));
+    return l;
   };
-  // a game should start near the top of a list: starting further in costs more
-  const partStart = tokens.map((t, j) => { let k = j; while (k > 0 && tokens[k - 1].image === t.image && tokens[k - 1].seg === t.seg) k--; return k; });
-  const startCost = j => Math.min(2.5, 0.3 * (j - partStart[j]));
-  // first image: a run may start at any word
-  let beam = [];
-  const seed = { fen: startFen, moves: [], score: 0, at: -1 };
-  const expand = st => {
-    const out = [], img = st.at >= 0 ? tokens[st.at].image : -1;
-    const next = [];
-    // stay inside the same part of the same screenshot
-    const seg = st.at >= 0 ? tokens[st.at].seg : -1;
-    for (let j = st.at + 1; j < tokens.length && j <= st.at + WINDOW; j++)
-      if (st.at < 0) next.push([j, startCost(j)]);
-      else if (tokens[j].image === img && tokens[j].seg === seg) next.push([j, SKIP * (j - st.at - 1)]);
-    if (st.at < 0) for (let j = WINDOW; j < tokens.length && tokens[j].image === tokens[0].image; j++) next.push([j, startCost(j)]);
-    // jump over the overlap into the next screenshot
-    const firstOfNext = tokens.findIndex((t, k) => k > st.at && t.image > img);
-    if (st.at >= 0 && firstOfNext >= 0) for (let j = firstOfNext; j < tokens.length && tokens[j].image === tokens[firstOfNext].image; j++)
-      if (j > st.at + WINDOW) next.push([j, JUMP]);
-    for (const [j, cost] of next) {
-      const moves = legal(st.fen), w = tokens[j].w;
-      const icons = tokens[j].icons;
-      let scored = moves.map(m => [m, quality(w, m, icons)]).filter(x => x[1] >= MIN).sort((a, b) => b[1] - a[1]).slice(0, 4);
-      let gain = q => q - (q < 0.8 ? 0.45 : 0);
-      // A word that looks like a badly read move can stand for any move, at a cost; the moves after decide which.
-      const options = scored.map(([m, q]) => [m, q, gain(q)]);
-      // When nothing matches well, any move might be the one; the moves after it decide.
-      if (st.at >= 0 && w.length <= 6 && /[a-h1-8]/.test(w))
-        for (const [m, q] of moves.map(m => [m, quality(w, m, icons)]).sort((a, b) => b[1] - a[1]).slice(0, scored.length && scored[0][1] >= 0.95 ? 0 : 6))
-          if (!options.some(o => o[0].san === m.san)) options.push([m, Math.min(q, 0.5), WILD + 0.25 * Math.min(0.6, Math.max(0, q))]);
-      for (const [m, q, g] of options) {
-        const c = new Chess(st.fen); c.move(m.san);
-        const onCue = tokens[j].hint === ply0 + st.moves.length && q >= 0.7 ? 0.2 : 0;
-        out.push({ fen: c.fen(), moves: [...st.moves, { san: m.san, q, word: w }], score: st.score + g + onCue - cost, at: j });
-      }
-    }
+  // the moves a word could stand for in a position, with what each adds to the score
+  const optionsFor = (fen, t, first) => {
+    const key = fen + "|" + t.w + "|" + t.icons + "|" + first;
+    if (optionCache.has(key)) return optionCache.get(key);
+    const ranked = legal(fen).map(m => [m, quality(t.w, m, t.icons)]).sort((a, b) => b[1] - a[1]);
+    const good = ranked.filter(x => x[1] >= MIN).slice(0, 4);
+    // twin: another legal move fits the word about as well, so it is worth a check by the user
+    const out = good.map(([m, q]) => ({ san: m.san, q, g: q - (q < 0.8 ? 0.45 : 0), twin: q < 0.95 && good.some(o => o[0] !== m && o[1] > q - 0.03) }));
+    // A badly read word can stand for any move, at a cost; the moves after it decide which.
+    if (!first && t.w.length <= 6 && /[a-h1-8]/.test(t.w) && !(good.length && good[0][1] >= 0.95))
+      for (const [m, q] of ranked.slice(0, 6))
+        if (!out.some(o => o.san === m.san)) out.push({ san: m.san, q: Math.min(q, 0.5), g: WILD + 0.25 * Math.min(0.6, Math.max(0, q)), twin: false });
+    optionCache.set(key, out);
     return out;
   };
-  let best = seed;
-  beam = [seed];
-  for (let depth = 0; depth < 600 && beam.length; depth++) {
-    const all = beam.flatMap(expand);
-    // keep the best few for each part of each screenshot, so one part can't crowd out another
-    const seen = new Set(), perPart = new Map(); beam = [];
-    for (const st of all.sort((a, b) => b.score - a.score)) {
-      const key = st.fen.split(" ").slice(0, 4).join(" ");   // same position: keep only the best way of reaching it
-      if (seen.has(key)) continue;
-      const part = tokens[st.at].image + ":" + tokens[st.at].seg, n = perPart.get(part) || 0;
-      if (n >= PER_PART) continue;
-      seen.add(key); perPart.set(part, n + 1); beam.push(st);
+  // How many words in a row, ending just before j, repeat the words ending at i (rows that two screenshots both show).
+  const inPart = (a, b) => b >= 0 && tokens[a].image === tokens[b].image && tokens[a].seg === tokens[b].seg;
+  const overlap = (i, j) => {
+    let k = 0;
+    while (k < 10 && inPart(i, i - k) && inPart(j, j - 1 - k) && sim(tokens[i - k].w, tokens[j - 1 - k].w) >= 0.6) k++;
+    return k;
+  };
+  const sharedRows = new Map();   // screenshot → the longest overlap with the one before it
+  const partStart = [], states = [];
+  let best = { fen: startFen, score: 0, n: 0, prev: null };
+  const seed = best;
+  for (const [j, t] of tokens.entries()) {
+    const samePart = j > 0 && tokens[j - 1].image === t.image && tokens[j - 1].seg === t.seg;
+    partStart[j] = samePart ? partStart[j - 1] : j;
+    const from = [];
+    // start here (first screenshot only): a game should start near the top of a list
+    if (t.image === tokens[0].image) from.push([seed, Math.min(2.5, 0.3 * (j - partStart[j]))]);
+    // go on from a word just before it in the same list
+    for (let i = Math.max(partStart[j], j - WINDOW); i < j; i++) for (const st of states[i]) from.push([st, SKIP * (j - i - 1)]);
+    // go on from the screenshot before, past the rows both show
+    let prevImage = -1;
+    for (let i = j - 1; i >= 0; i--) if (tokens[i].image < t.image) { prevImage = tokens[i].image; break; }
+    if (prevImage >= 0) {
+      if (!sharedRows.has(t.image)) {
+        let most = 0;
+        for (let i = 0; i < tokens.length; i++) if (tokens[i].image === prevImage)
+          for (let k = 0; k < tokens.length; k++) if (tokens[k].image === t.image) most = Math.max(most, overlap(i, k));
+        sharedRows.set(t.image, most);
+      }
+      for (let i = 0; i < j; i++) if (tokens[i].image === prevImage && states[i].length) {
+        const k = overlap(i, j);
+        // lined up on shared rows: reward it. Otherwise the new list should go on from its top row.
+        const cost = k >= 3 ? -0.5 * k : JUMP + Math.min(3, 0.4 * (j - partStart[j])) + (sharedRows.get(t.image) >= 4 ? 6 : 0);
+        for (const st of states[i]) from.push([st, cost]);
+      }
     }
-    for (const st of beam) if (st.score > best.score) best = st;
+    const all = [];
+    for (const [st, cost] of from) for (const o of optionsFor(st.fen, t, st === seed)) {
+      const onCue = t.hint === ply0 + st.n && o.q >= 0.7 ? 0.2 : 0;
+      all.push({ st, o, score: st.score + o.g + onCue - cost });
+    }
+    all.sort((a, b) => b.score - a.score);
+    const kept = [], seen = new Set();
+    for (const { st, o, score } of all) {
+      if (kept.length >= KEEP) break;
+      const c = new Chess(st.fen); c.move(o.san);
+      const fen = c.fen();
+      if (seen.has(fen)) continue;      // same position: keep only the best way of reaching it
+      seen.add(fen);
+      kept.push({ fen, score, n: st.n + 1, prev: st, move: { san: o.san, q: o.q, word: t.w, twin: o.twin } });
+    }
+    states[j] = kept;
+    if (kept.length && kept[0].score > best.score) best = kept[0];
   }
-  return best.moves;
+  const moves = [];
+  for (let s = best; s.prev; s = s.prev) moves.unshift(s.move);
+  return moves;
 }
 
 /**
@@ -218,6 +244,6 @@ export async function readMovesFromImages(files, { startFen = new Chess().fen(),
     for (const [k, area] of areas.entries()) tokens.push(...words((await worker.recognize(prepare(bmp, area, 1800))).data.text, i, k));
   }
   const moves = bestGame(tokens, startFen);
-  return { moves, unsure: moves.map((m, i) => (m.q < 0.8 ? i : -1)).filter(i => i >= 0) };
+  return { moves, unsure: moves.map((m, i) => (m.q < 0.8 || m.twin ? i : -1)).filter(i => i >= 0) };
 }
 
