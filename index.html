@@ -1029,7 +1029,7 @@ function parseGame(text) {
   return { game: c };
 }
 /* Screenshots of a move list → the moves, written into the box to check before reviewing. */
-let readingMoves = false;
+let readingMoves = false, movePics = [];   // pictures of the game being read, so a later one adds to the earlier ones
 async function handleMovePictures(files) {
   if (readingMoves || !files.length) return;
   readingMoves = true;
@@ -1039,7 +1039,8 @@ async function handleMovePictures(files) {
   msg.textContent = "Getting the text reader ready (first time takes a few seconds)…";
   try {
     // keep the order the pictures were taken in, when the names say it
-    files = [...files].sort((a, b) => (a.lastModified - b.lastModified) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (!$("pasteText").value.trim()) movePics = [];
+    files = [...movePics, ...files].sort((a, b) => (a.lastModified - b.lastModified) || a.name.localeCompare(b.name, undefined, { numeric: true }));
     const { moves, unsure } = await readMovesFromImages(files, {
       onProgress: p => {
         if (p.stage === "loading") msg.textContent = `Getting the text reader ready… ${Math.round(p.progress * 100)}%`;
@@ -1058,11 +1059,12 @@ async function handleMovePictures(files) {
       text += m.san;
     });
     $("pasteText").value = text;
+    movePics = files;
     const sure = unsure.map(i => `${Math.floor(i / 2) + 1}${i % 2 ? "…" : "."} ${moves[i].san}`);
     msg.style.color = "var(--text)";
-    msg.textContent = `Found ${moves.length} moves (up to move ${Math.ceil(moves.length / 2)}). ` +
+    msg.textContent = `Found ${moves.length} moves (up to move ${Math.ceil(moves.length / 2)})${files.length > 1 ? ` from ${files.length} screenshots` : ""}. ` +
       (sure.length ? `Please check these, they were hard to read: ${sure.join(", ")}. ` : "") +
-      "If moves are missing at the end, add another screenshot or type them. Then press Review.";
+      "If moves are missing at the end, paste the next screenshot and it will be added. For a different game, empty the box first. Then press Review.";
   } catch (err) {
     console.error(err);
     msg.style.color = "#ff8a7a";
